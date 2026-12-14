@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DIC Internal Audit</title>
+<meta name="theme-color" content="#1f4e78">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#f4f5f7;color:#1c1c1e;font-size:16px}
+header{position:sticky;top:0;background:#1f4e78;color:#fff;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;z-index:5}
+header b{font-size:15px}header small{opacity:.85;font-size:12px}
+main{padding:12px;max-width:560px;margin:0 auto;padding-bottom:160px}
+.card{background:#fff;border-radius:12px;padding:14px;margin-bottom:10px;border:1px solid #e3e5e8}
+.muted{color:#6b6f76;font-size:13px}.h{font-size:19px;font-weight:600;margin:2px 0 4px}
+button{font:inherit;border:1px solid #c9ccd1;background:#fff;border-radius:10px;padding:10px 12px;min-height:46px;color:inherit}
+button.pri{background:#1f4e78;color:#fff;border-color:#1f4e78}
+.row{display:flex;gap:8px;flex-wrap:wrap}.grow{flex:1}
+.pt{display:flex;gap:8px;text-align:left;width:100%;margin:4px 0;align-items:flex-start;font-size:14px;line-height:1.35}
+.bad{background:#fdecec;border-color:#e24b4a;color:#8a1f1f}.ok{background:#e8f4e0;border-color:#5a9a2a;color:#2f5a10}.sel{background:#e6f0fb;border-color:#378add;color:#0c447c}
+input,select,textarea{font:inherit;width:100%;padding:10px;border:1px solid #c9ccd1;border-radius:10px;background:#fff}
+textarea{min-height:70px}
+.bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #e3e5e8;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+.bar .in{max-width:560px;margin:0 auto}
+.ans button{flex:1;min-height:58px;font-weight:600}
+.err{color:#b3261e;font-size:13px;margin:6px 0}
+.chip{font-size:13px;padding:8px 10px;min-height:38px}
+.z{display:flex;justify-content:space-between;align-items:center}
+.prog{height:6px;background:#e3e5e8;border-radius:3px;overflow:hidden;margin-top:6px}.prog i{display:block;height:100%;background:#1f4e78}
+.tag{font-size:11px;padding:2px 6px;border-radius:6px;background:#fff4d6;color:#7a5200;margin-left:4px}
+.tag.blue{background:#e6f0fb;color:#0c447c}.tag.green{background:#e8f4e0;color:#2f5a10}
+.focus{background:#f3f7fc;border:1px solid #cfe0f3;border-radius:10px;padding:10px;font-size:14px;line-height:1.4;margin-top:8px}
+.fu{background:#fff8e6;border:1px solid #f0d48a;border-radius:10px;padding:10px;font-size:14px;margin-top:8px}
+.sess{display:flex;align-items:center;gap:8px}.sess input{width:auto;flex:1}
+</style>
+</head>
+<body>
+<header><div><b id="ttl">Internal audit</b><br><small id="sub"></small></div><small id="net"></small></header>
+<main id="m"></main>
+<div class="bar" id="bar" style="display:none"><div class="in" id="barin"></div></div>
+<script>
+const LS={get:k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){alert('Phone storage is full. Sync and submit, or delete old drafts, before continuing.')}}};
+let PIN=LS.get('pin'),CFG=LS.get('cfg')||null,A=null,SC=[],idx=0,view='home',err='',LASTERR='',BUSY=false;
+const $=s=>document.querySelector(s),m=$('#m');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fd=d=>d?(+d.slice(8,10))+' '+MON[+d.slice(5,7)-1]+(d.slice(0,4)!==today().slice(0,4)?' '+d.slice(0,4):''):'';
+function toast(t){$('#net').textContent=t;setTimeout(net,3000)}
+function net(){const d=A&&A.dirty;$('#net').innerHTML=(navigator.onLine?'Online':'Offline')+(A?(d?' · <u>not synced</u>':' · synced'):'');$('#net').onclick=()=>{if(LASTERR)alert('Last sync problem:\n'+LASTERR);else if(A)sync()}}
+addEventListener('online',()=>{net();sync()});addEventListener('offline',net);net();
+const API='https://script.google.com/macros/s/AKfycbwoLSd5hQDb48FfiHXeXk0kKNlcFpOUx8FlyhTeaWjlVaKQsQQmCBGxk8nlACsYI6u4/exec';
+/* Inside Apps Script use google.script.run; as a standalone app call the same functions over HTTPS (no Google sign-in involved). */
+async function call(fn,...args){
+  if(window.google&&google.script&&google.script.run)return new Promise((res,rej)=>{google.script.run.withSuccessHandler(res).withFailureHandler(e=>rej(e&&e.message||String(e)))[fn](...args)});
+  let r;try{r=await fetch(API,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn,args})})}catch(e){throw 'No connection to the server'}
+  if(!r.ok)throw 'Server error '+r.status;const j=await r.json();if(!j.ok)throw j.error;return j.data}
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+/* ---------- photos queue (IndexedDB) ---------- */
+let DB;const idb=()=>DB||(DB=new Promise((r,j)=>{const q=indexedDB.open('auditphotos',1);q.onupgradeneeded=()=>q.result.createObjectStore('q',{keyPath:'k'});q.onsuccess=()=>r(q.result);q.onerror=j}));
+async function qPut(o){const d=await idb();return new Promise(r=>{const t=d.transaction('q','readwrite');t.objectStore('q').put(o);t.oncomplete=r})}
+async function qAll(){const d=await idb();return new Promise(r=>{const q=d.transaction('q').objectStore('q').getAll();q.onsuccess=()=>r(q.result)})}
+async function qDel(k){const d=await idb();return new Promise(r=>{const t=d.transaction('q','readwrite');t.objectStore('q').delete(k);t.oncomplete=r})}
+function shrink(file){return new Promise(r=>{const i=new Image();i.onload=()=>{const s=Math.min(1,1280/Math.max(i.width,i.height));const c=document.createElement('canvas');c.width=i.width*s;c.height=i.height*s;c.getContext('2d').drawImage(i,0,0,c.width,c.height);r(c.toDataURL('image/jpeg',0.72))};i.src=URL.createObjectURL(file)})}
+
+/* ---------- sync ---------- */
+let syncing=false;
+async function sync(){
+  const a=A;if(!a||!navigator.onLine||syncing)return;syncing=true;
+  try{
+    for(const p of (await qAll()).filter(p=>p.a===a.id)){
+      const r=JSON.parse(await call('uploadPhoto',PIN,a.id,p.c,p.d));
+      Object.values(a.ans).forEach(x=>(x.ph||[]).forEach(y=>{if(y.k===p.k){y.id=r.id;y.url=r.url;delete y.local}}));await qDel(p.k);
+    }
+    const res=await call('saveDraft',PIN,JSON.stringify(Object.assign({},a,{dirty:false})));
+    a.dirty=false;LS.set('audit_'+a.id,a);LASTERR='';
+    if(res==='submitted')toast('Already submitted');
+  }catch(e){LASTERR=String(e);if(/Wrong key|Locked/.test(LASTERR)){PIN=null;LS.set('pin',null);syncing=false;return pinView(LASTERR)}}
+  syncing=false;net();
+}
+setInterval(()=>{if(A&&A.dirty)sync()},60000);
+function save(remote=true){if(!A)return;A.upd=Date.now();if(remote)A.dirty=true;LS.set('audit_'+A.id,A);const l=LS.get('drafts')||[];if(l.indexOf(A.id)<0){l.push(A.id);LS.set('drafts',l)}net();if(remote)clearTimeout(save.t),save.t=setTimeout(sync,4000)}
+
+/* ---------- start ---------- */
+async function boot(){
+  if(!PIN)return pinView();
+  m.innerHTML='<div class="card">Loading checklist…</div>';if(CFG)CFG.stale=false;
+  if(navigator.onLine){try{CFG=JSON.parse(await call('getConfig',PIN));LS.set('cfg',CFG)}catch(e){e=String(e);if(/Wrong key|Locked/.test(e)){PIN=null;LS.set('pin',null);return pinView(e)}if(CFG)CFG.stale=e;else{m.innerHTML='<div class="card">Could not load the checklist: '+esc(e)+'</div>';return}}}
+  else if(CFG)CFG.stale='offline';
+  if(!CFG){m.innerHTML='<div class="card">Connect to the internet once to load the checklist.</div>';return}
+  home();
+}
+function pinView(e){bar(false);m.innerHTML=`<div class="card"><div class="h">Access key</div><p class="muted">Your personal key from the app owner.</p><input id="pin" autocapitalize="off" autocomplete="off"><div class="err">${esc(e||'')}</div><button class="pri" style="width:100%" onclick="PIN=$('#pin').value.trim();if(!PIN){pinView('Enter your key');return}LS.set('pin',PIN);boot()">Continue</button></div>`}
+
+const liveCards=()=>CFG.cards.filter(c=>!c.Fixed_NA);
+function home(){
+  view='home';A=null;bar(false);net();$('#ttl').textContent='Internal audit';$('#sub').textContent=(CFG.user?CFG.user.name:'');
+  const drafts=(LS.get('drafts')||[]).map(id=>LS.get('audit_'+id)).filter(Boolean);
+  const local=drafts.map(d=>d.id);
+  const remote=(CFG.audits||[]).filter(a=>a.status==='Draft'&&local.indexOf(a.id)<0);
+  const done=(CFG.audits||[]).filter(a=>a.status==='Submitted').slice(-8).reverse();
+  const nOpen=Object.values(CFG.open||{}).reduce((n,l)=>n+l.length,0);
+  const one=CFG.units.length===1;
+  m.innerHTML=`${drafts.length?`<div class="card"><div class="h">Continue</div>${drafts.map(d=>{const nx=nextPlan(d);return `<button class="pt" onclick="openAudit('${d.id}')"><span class="grow">${esc(d.unit)}<br><span class="muted">Started ${fd(d.date)} · ${answered(d)}/${liveCards().length} done${nx?` · next: ${esc(nx.z)} ${fd(nx.d)}`:''}</span></span></button>`}).join('')}</div>`:''}
+   <div class="card"><div class="h">New audit</div>
+   ${one?`<div class="muted">Unit</div><div style="margin:2px 0 8px">${esc(CFG.units[0].Unit)}</div><input type="hidden" id="u" value="${esc(CFG.units[0].Unit)}">`:`<label class="muted">Unit</label><select id="u">${CFG.units.map(u=>`<option>${esc(u.Unit)}</option>`).join('')}</select>`}
+   ${CFG.settings&&CFG.settings.Scope_statement?`<div class="muted">Scope: ${esc(CFG.settings.Scope_statement)}</div>`:''}
+   <label class="muted">Auditor</label><input id="au" value="${esc(LS.get('auditor')||'')}">
+   <label class="muted">First session date</label><input id="dt" type="date" value="${today()}">
+   <p class="muted" style="margin:6px 0 0">The audit can run over several sessions. You plan dates per area and can change the session date at any time.</p>
+   ${nOpen?`<p class="muted" style="margin:6px 0 0">${nOpen} open finding(s) from earlier audits will be shown on their clauses for follow-up.</p>`:''}
+   <div class="err" id="e"></div><button class="pri" style="width:100%;margin-top:8px" onclick="startAudit()">Start</button></div>
+   ${remote.length?`<div class="card"><div class="h">Drafts saved online</div><p class="muted">Started on another phone or before a reset.</p>${remote.map(d=>`<button class="pt" onclick="openRemote('${esc(d.id)}')"><span class="grow">${esc(d.unit)}<br><span class="muted">${fd(d.date)} · ${esc(d.auditor)}</span></span></button>`).join('')}</div>`:''}
+   ${done.length?`<div class="card"><div class="h">Submitted reports</div>${done.map(a=>`<button class="pt" onclick="dl('${esc(a.id)}',this)"><span class="grow">${esc(a.unit)} · ${fd(a.date)}<br><span class="muted">Download PDF</span></span></button>`).join('')}</div>`:''}
+   ${CFG.stale?`<p class="muted">Using the checklist saved on this phone (${CFG.stale==='offline'?'offline':'server not reachable'}). Loaded ${esc(String(CFG.loaded||'').slice(0,16).replace('T',' '))} UTC.</p>`:''}
+   <p class="muted" style="text-align:center"><a href="#" onclick="PIN=null;LS.set('pin',null);pinView();return false">Change key</a></p>`;
+}
+function answered(d){const live={};liveCards().forEach(c=>live[c.Card_ID]=1);return Object.keys(d.ans||{}).filter(k=>live[k]&&d.ans[k].r).length}
+function nextPlan(d){const t=today();const z=Object.keys(d.plan||{}).filter(k=>d.plan[k]>=t).sort((a,b)=>d.plan[a]<d.plan[b]?-1:1)[0];return z?{z,d:d.plan[z]}:null}
+function startAudit(){
+  const u=$('#u').value,au=$('#au').value.trim(),dt=$('#dt').value||today();
+  if(!au){$('#e').textContent='Enter the auditor name';return}
+  LS.set('auditor',au);
+  A={id:'IA-'+dt.replace(/-/g,'')+'-'+Math.random().toString(36).slice(2,6).toUpperCase(),unit:u,auditor:au,date:dt,sd:dt,plan:{},scope:Object.assign({},(CFG.scopeAnswers||{})[u]||{}),ans:{},v:3};
+  build();applyScope();save(false);sectionsView();
+}
+function openAudit(id){A=LS.get('audit_'+id);A.plan=A.plan||{};A.sd=today();build();sectionsView()}
+async function openRemote(id){if(!navigator.onLine)return alert('Go online to open this draft');try{A=JSON.parse(await call('getDraft',PIN,id));A.dirty=false;A.plan=A.plan||{};A.sd=today();save(false);build();sectionsView()}catch(e){alert(String(e))}}
+async function dl(id,btn){if(!navigator.onLine)return alert('Go online to download');const t=btn.innerHTML;btn.innerHTML='Preparing PDF…';
+  try{const r=JSON.parse(await call('getReportPdf',PIN,id));const b=Uint8Array.from(atob(r.b64),c=>c.charCodeAt(0));const u=URL.createObjectURL(new Blob([b],{type:'application/pdf'}));
+    const a=document.createElement('a');a.href=u;a.download=r.name;document.body.appendChild(a);a.click();a.remove();btn.innerHTML=t}
+  catch(e){btn.innerHTML=t;alert(String(e))}}
+
+/* ---------- scope ---------- */
+const SCOPE='Site scope';
+const scopeDone=()=>CFG.scope.every(q=>A.scope[q.Scope_ID]);
+const progress=(a,b)=>`<div class="prog" style="margin:0 0 10px"><i style="width:${Math.round(a/b*100)}%"></i></div>`;
+function scopeView(i){
+  view='scope';if(i==null){i=CFG.scope.findIndex(q=>!A.scope[q.Scope_ID]);if(i<0)i=0}
+  const q=CFG.scope[i],n=CFG.scope.length,v0=A.scope[q.Scope_ID];
+  $('#ttl').textContent=SCOPE;$('#sub').textContent='Page '+(i+1)+'/'+n+' · '+fd(A.sd);
+  m.innerHTML=progress(i+1,n)+`<div class="card"><div class="muted">${esc(q['Affects clause'])}</div><div class="h">${esc(q.Question)}</div><p class="muted">Answered once and remembered for the next audit. "No" marks the linked clause or points N/A with this reason.</p></div>`;window.scrollTo(0,0);
+  bar(`<div class="row ans">${['Yes','No'].map(v=>`<button class="${v0===v?'sel':''}" onclick="setScope(${i},'${v}')">${v}</button>`).join('')}</div>
+   <div class="row" style="margin-top:6px"><button onclick="${i?`scopeView(${i-1})`:'sectionsView()'}">Back</button><button onclick="save();sync();sectionsView()">Save &amp; exit</button><button class="pri grow" onclick="${i<n-1?`scopeView(${i+1})`:'scopeSaved()'}">${i<n-1?'Next':'Save section'}</button></div>`);
+}
+function setScope(i,v){A.scope[CFG.scope[i].Scope_ID]=v;applyScope();save();if(i<CFG.scope.length-1)scopeView(i+1);else scopeSaved()}
+function scopeSaved(){if(!scopeDone()){toast('Answer every question');return scopeView()}A.saved=A.saved||{};A.saved[SCOPE]=A.sd;save();sync();sectionsView(SCOPE+' saved')}
+const scopeNA=id=>{const q=CFG.scope.find(s=>s.Scope_ID===id);return !!(q&&q.NA_when&&A.scope[id]===q.NA_when)};
+function applyScope(){
+  liveCards().forEach(c=>{const q=CFG.scope.find(s=>s.Scope_ID===c.Scope_Q);if(!q||!q.NA_when)return;const x=A.ans[c.Card_ID]=A.ans[c.Card_ID]||{};
+    if(A.scope[q.Scope_ID]===q.NA_when){if(!x.r||x.auto){x.r='N/A';x.det='Scope: '+q.Question+' '+A.scope[q.Scope_ID];x.auto=1;x.d=A.sd}}else if(x.auto){delete A.ans[c.Card_ID]}});
+}
+
+/* ---------- screens: one per card, merged groups shown together; fixed N/A clauses never shown ---------- */
+function build(){
+  const zo={};CFG.zones.forEach(z=>zo[z.Zone]=+z.Zone_order);const seen={};SC=[];
+  liveCards().slice().sort((a,b)=>(zo[a.Zone]||9)-(zo[b.Zone]||9)).forEach(c=>{
+    const g=c.Merge_group;if(g&&seen[g])return;
+    const cards=g?liveCards().filter(x=>x.Merge_group===g):[c];if(g)seen[g]=1;
+    SC.push({zone:c.Zone,cards});
+  });
+}
+const st=s=>A.ans[s.cards[0].Card_ID]||{};
+function setAll(s,f){s.cards.forEach(c=>{const x=A.ans[c.Card_ID]=A.ans[c.Card_ID]||{};f(x,c);x.d=A.sd})}
+function done(s){const x=st(s);return x.r&&(x.r==='Yes'?(x.ev||[]).length:x.r==='No'?x.cat&&x.det:x.det)}
+const ptsOf=c=>CFG.points.filter(p=>p.card===c.Card_ID);
+const ptLive=p=>!p.na&&!(p.sq&&scopeNA(p.sq));
+
+function sessBox(){return `<div class="card"><div class="sess"><span class="muted">Session date</span><input type="date" value="${A.sd}" onchange="A.sd=this.value||today();save(false);sectionsView()"></div><div class="muted" style="margin-top:6px">Answers recorded now are dated ${fd(A.sd)}. Change it to log a session held on another day.</div></div>`}
+const secList=()=>[...new Set(SC.map(s=>s.zone))];
+const secIdx=z=>SC.map((s,i)=>i).filter(i=>SC[i].zone===z&&!st(SC[i]).auto);
+function secStats(z){const l=SC.filter(s=>s.zone===z);return {l,d:l.filter(done).length,f:l.filter(s=>st(s).r==='No').length,fu:l.filter(s=>s.cards.some(c=>(CFG.open||{})[c.Card_ID])).length}}
+function tile(name,d,n,click,extra){const ok=d===n,sv=(A.saved||{})[name];
+  const tag=ok?`<span class="tag green">${sv?'✓ Saved '+fd(sv):'Complete'}</span>`:d?'<span class="tag blue">In progress</span>':'';
+  return `<button class="card z" style="width:100%" onclick="${click}"><span style="text-align:left" class="grow"><b>${esc(name)}</b> ${tag}${extra||''}<br><span class="muted">${d}/${n} pages</span><div class="prog"><i style="width:${Math.round(d/n*100)}%"></i></div></span><span class="muted" style="font-size:24px;padding-left:8px">›</span></button>`}
+function sectionsView(msg){
+  view='sections';A.saved=A.saved||{};$('#ttl').textContent=A.unit;$('#sub').textContent='Session '+fd(A.sd)+' · '+A.auditor;
+  const sd=CFG.scope.filter(q=>A.scope[q.Scope_ID]).length;
+  m.innerHTML=(msg?`<div class="card ok">${esc(msg)}</div>`:'')+sessBox()+`<p class="muted" style="margin:4px 2px 8px">Choose a section. Its pages run in order; leave and come back any time. Every answer is saved as you go.</p>`
+   +tile(SCOPE,sd,CFG.scope.length,'scopeView()')
+   +secList().map(z=>{const s=secStats(z),p=A.plan[z];return tile(z,s.d,s.l.length,`openSection('${esc(z)}')`,(p?`<span class="tag ${p===A.sd?'green':'blue'}">${p===A.sd?'Planned today':fd(p)}</span>`:'')+(s.f?`<span class="tag">${s.f} finding${s.f>1?'s':''}</span>`:'')+(s.fu?`<span class="tag">${s.fu} follow-up</span>`:''))}).join('');
+  window.scrollTo(0,0);
+  const t=SC.filter(done).length,all=t===SC.length&&scopeDone();
+  bar(`<div class="row"><button onclick="sync();home()">Home</button><button onclick="planView()">Plan dates</button><button class="pri grow" onclick="review()">${all?'Finish audit':'Progress '+(t+sd)+'/'+(SC.length+CFG.scope.length)}</button></div>`);
+}
+function openSection(z){const ix=secIdx(z);if(!ix.length)return sectionDone(z);const f=ix.find(i=>!done(SC[i]));go(f!=null?f:ix[0])}
+function prev(){const ix=secIdx(SC[idx].zone),k=ix.indexOf(idx);if(k>0)go(ix[k-1]);else sectionsView()}
+function sectionDone(z){
+  view='secdone';const s=secStats(z),open=s.l.filter(x=>!done(x));
+  if(!open.length){A.saved=A.saved||{};A.saved[z]=A.sd;save();sync()}
+  const zs=secList(),i=zs.indexOf(z);const nz=zs.slice(i+1).concat(zs.slice(0,i)).find(q=>{const t=secStats(q);return t.d<t.l.length});
+  $('#ttl').textContent=z;$('#sub').textContent=open.length?'Not finished':'Saved';
+  m.innerHTML=`<div class="card ${open.length?'':'ok'}"><div class="h">${open.length?'Section not finished':'Section saved'}</div><div class="muted">${s.d}/${s.l.length} pages done${s.f?` · ${s.f} finding(s)`:''}</div></div>${open.length?`<div class="card"><div class="muted">Still to answer:</div>${open.map(x=>`<button class="pt" onclick="go(${SC.indexOf(x)})">${esc(x.cards[0].Clause)} ${esc(x.cards[0].Card_title)}</button>`).join('')}</div>`:''}`;window.scrollTo(0,0);
+  bar(`<div class="row"><button class="grow" onclick="sectionsView()">All sections</button>${!open.length&&nz?`<button class="pri grow" onclick="openSection('${esc(nz)}')">Next section ›</button>`:''}${!open.length&&!nz&&scopeDone()?`<button class="pri grow" onclick="review()">Finish audit</button>`:''}</div>`);
+}
+function planView(){
+  view='plan';$('#sub').textContent='Plan sessions';
+  const zs=[...new Set(SC.map(s=>s.zone))];
+  m.innerHTML=`<p class="muted">Pick a date for each section to fit around your shifts. Leave blank if not decided. Sections planned for the session date are marked Planned today.</p>`+zs.map(z=>{const l=SC.filter(s=>s.zone===z);return `<div class="card"><div class="z"><span>${esc(z)}<br><span class="muted">${l.filter(done).length}/${l.length} done · ${l.length} screens</span></span></div><div class="row" style="margin-top:8px"><input type="date" style="flex:1" value="${A.plan[z]||''}" onchange="if(this.value)A.plan['${esc(z)}']=this.value;else delete A.plan['${esc(z)}'];save()"><button class="chip" onclick="A.plan['${esc(z)}']=A.sd;save();planView()">Session date</button></div></div>`}).join('');
+  bar(`<button class="pri" style="width:100%" onclick="sectionsView()">Done</button>`);
+}
+function go(i){idx=Math.max(0,Math.min(SC.length-1,i));err='';cardView()}
+
+function cardView(){
+  view='card';const s=SC[idx],x=st(s),c0=s.cards[0];
+  const ix=secIdx(s.zone),k=Math.max(0,ix.indexOf(idx)),last=k>=ix.length-1;
+  $('#ttl').textContent=s.zone;$('#sub').textContent='Page '+(k+1)+'/'+ix.length+' · '+fd(A.sd);
+  const pts=s.cards.map(c=>({c,p:ptsOf(c)}));
+  const hidden=pts.reduce((n,g)=>n+g.p.filter(p=>!ptLive(p)).length,0);
+  const chips=String(c0.Evidence_chips||'').split('|').filter(Boolean);
+  const focus=s.cards.map(c=>c.Focus).filter(Boolean);
+  const open=s.cards.flatMap(c=>((CFG.open||{})[c.Card_ID]||[]).map(f=>Object.assign({card:c.Card_ID},f)));
+  const vc=x.vc||[];
+  let h=progress(k+1,ix.length)+`<div class="card"><div class="muted">${s.cards.map(c=>esc(c.Standard_part.split(' ')[0])+' '+esc(c.Clause)).join(' + ')}${s.cards.some(c=>String(c.QC_owned).indexOf('Yes')===0)?'<span class="tag">QC-owned</span>':''}${c0.Last_audited?`<span class="tag blue">last ${fd(c0.Last_audited)}</span>`:''}</div>
+   <div class="h">${esc(s.cards.map(c=>c.Card_title).join(' / '))}</div>
+   ${focus.length?`<div class="focus"><b>Look at:</b> ${focus.map(esc).join('<br>')}</div>`:''}
+   ${open.map(f=>`<div class="fu"><b>Open finding ${esc(f.id)}</b> (${esc(f.cat)}${f.due?', due '+fd(f.due):''})<br>${esc(f.det)}<div class="row" style="margin-top:6px"><button class="chip grow ${vc.indexOf(f.id)>-1?'ok':''}" onclick="tvc('${esc(f.id)}')">${vc.indexOf(f.id)>-1?'✓ Verified closed':'Verify closed'}</button></div></div>`).join('')}
+   ${c0.Jan26_remarks?`<div class="muted" style="margin-top:6px">Jan 2026 remark: ${esc(c0.Jan26_remarks)}</div>`:''}
+   <p class="muted" style="margin:8px 0 2px">Tap a point that is not met:</p>
+   ${pts.map(g=>g.p.filter(ptLive).map(p=>{const on=(A.ans[g.c.Card_ID]?.fp||[]).indexOf(p.id)>-1;return `<button class="pt ${on?'bad':''}" onclick="tp('${g.c.Card_ID}','${p.id}')"><span>${on?'✗':'•'}</span><span>${esc(p.t)}</span></button>`}).join('')).join('')}
+   ${hidden?`<div class="muted">${hidden} point(s) not applicable to this site (printed as N/A in the report).</div>`:''}</div>`;
+  if(x.r==='Yes')h+=`<div class="card"><div class="muted">What did you see?</div><div class="row" style="margin-top:6px">${chips.map(e=>`<button class="chip ${(x.ev||[]).indexOf(e)>-1?'sel':''}" onclick="tev('${esc(e)}')">${esc(e)}</button>`).join('')}</div><input style="margin-top:8px" placeholder="Optional note (record no., document ref)" value="${esc(x.det||'')}" oninput="setAll(SC[idx],y=>y.det=this.value);save()"></div>`;
+  if(x.r==='No')h+=`<div class="card"><div class="row">${['Minor','Major','Critical'].map(k=>`<button class="grow ${x.cat===k?'bad':''}" onclick="setAll(SC[idx],y=>y.cat='${k}');save();cardView()">${k}</button>`).join('')}</div>
+   <textarea style="margin-top:8px" placeholder="What was found (use the keyboard mic to dictate)" oninput="setAll(SC[idx],y=>y.det=this.value);save()">${esc(x.det||'')}</textarea>
+   <div class="row" style="margin-top:8px;align-items:center">${(x.ph||[]).map(p=>p.url?`<a href="${esc(p.url)}" target="_blank" class="chip" style="border:1px solid #c9ccd1;border-radius:10px;text-decoration:none;color:inherit">Photo ✓</a>`:'<span class="chip muted">Photo queued</span>').join('')}
+   <label class="chip" style="border:1px solid #c9ccd1;border-radius:10px;padding:10px 12px;background:#fff">+ Photo<input type="file" accept="image/*" capture="environment" style="display:none" onchange="addPhoto(this.files[0])"></label></div></div>`;
+  if(x.r==='N/A')h+=`<div class="card"><input placeholder="Why not applicable" value="${esc(x.det||'')}" oninput="setAll(SC[idx],y=>{y.det=this.value;delete y.auto});save()"></div>`;
+  if(x.r&&x.d&&x.d!==A.sd)h+=`<p class="muted">Answered on ${fd(x.d)}. Changing it re-dates it to ${fd(A.sd)}.</p>`;
+  m.innerHTML=h;window.scrollTo(0,0);
+  bar(`${err?`<div class="err">${err}</div>`:''}<div class="row ans">${['Yes','No','N/A'].map(r=>`<button class="${x.r===r?(r==='Yes'?'ok':r==='No'?'bad':'sel'):''}" onclick="ans('${r}')">${r}</button>`).join('')}</div>
+   <div class="row" style="margin-top:6px"><button onclick="prev()">Back</button><button onclick="save();sync();sectionsView()">Save &amp; exit</button><button class="pri grow" onclick="next()">${last?'Save section':'Next'}</button></div>`);
+}
+function tp(cid,pid){const x=A.ans[cid]=A.ans[cid]||{};x.fp=x.fp||[];const i=x.fp.indexOf(pid);i>-1?x.fp.splice(i,1):x.fp.push(pid);x.d=A.sd;
+  if(i<0&&st(SC[idx]).r!=='No')ans('No');else{save();cardView()}}
+function tev(e){setAll(SC[idx],x=>{x.ev=x.ev||[];const i=x.ev.indexOf(e);i>-1?x.ev.splice(i,1):x.ev.push(e)});save();cardView()}
+function tvc(fid){setAll(SC[idx],x=>{x.vc=x.vc||[];const i=x.vc.indexOf(fid);i>-1?x.vc.splice(i,1):x.vc.push(fid)});save();cardView()}
+function ans(r){const s=SC[idx];setAll(s,x=>{if(x.r!==r){x.det=x.auto&&r==='N/A'?x.det:'';delete x.auto}x.r=r;if(r!=='No'){x.fp=[];delete x.cat}});err='';save();cardView()}
+function next(){const s=SC[idx],x=st(s);
+  err=!x.r?'Choose Yes, No or N/A':x.r==='Yes'&&!(x.ev||[]).length?'Tap the evidence you saw':x.r==='No'&&!x.cat?'Choose Minor, Major or Critical':x.r==='No'&&!x.det?'Describe the finding':x.r==='N/A'&&!x.det?'Give the reason':'';
+  if(err)return cardView();
+  const ix=secIdx(s.zone),k=ix.indexOf(idx);
+  if(k>-1&&k<ix.length-1)return go(ix[k+1]);sectionDone(s.zone)}
+async function addPhoto(f){if(!f)return;const d=await shrink(f),k=A.id+'_'+Date.now(),s=SC[idx];
+  await qPut({k,a:A.id,c:s.cards[0].Card_ID,d});setAll(s,x=>{x.ph=x.ph||[];x.ph.push({k,local:1})});
+  save();cardView();sync()}
+
+/* ---------- review & submit ---------- */
+function sessions(){const by={};SC.forEach(s=>{const x=st(s);if(!x.r||x.auto)return;const d=x.d||A.date;(by[d]=by[d]||{n:0,z:{}}).n++;by[d].z[s.zone]=1});return Object.keys(by).sort().map(d=>({d,n:by[d].n,z:Object.keys(by[d].z)}))}
+function review(){
+  view='review';$('#ttl').textContent=A.unit;$('#sub').textContent='Finish audit';
+  const open=SC.map((s,i)=>({s,i})).filter(o=>!done(o.s));const sq=!scopeDone();
+  const f=SC.filter(s=>st(s).r==='No');const ss=sessions();
+  const fu=SC.flatMap(s=>s.cards.flatMap(c=>((CFG.open||{})[c.Card_ID]||[])));const vcn=fu.filter(x=>SC.some(s=>(st(s).vc||[]).indexOf(x.id)>-1)).length;
+  const fixed=CFG.cards.filter(c=>c.Fixed_NA).length;
+  m.innerHTML=`<div class="card"><div class="h">${SC.length-open.length}/${SC.length} pages complete${sq?' · site scope not answered':''}</div><div class="muted">${f.length} finding(s) · ${SC.filter(s=>st(s).r==='N/A').length} N/A · ${fixed} clause(s) N/A for this site${fu.length?` · follow-up ${vcn}/${fu.length} verified closed`:''}</div></div>
+   ${ss.length?`<div class="card"><div class="h">Sessions</div>${ss.map(x=>`<div class="z" style="margin:4px 0"><span>${fd(x.d)}</span><span class="muted">${x.n} screens · ${esc(x.z.join(', '))}</span></div>`).join('')}</div>`:''}
+   ${sq?`<div class="card"><button class="pt" onclick="scopeView()">Site scope questions not answered</button></div>`:''}${open.length?`<div class="card"><div class="h">Still open</div>${open.slice(0,40).map(o=>`<button class="pt" onclick="go(${o.i})">${esc(o.s.cards[0].Clause)} ${esc(o.s.cards[0].Card_title)}</button>`).join('')}${open.length>40?`<div class="muted">+${open.length-40} more</div>`:''}</div>`:''}
+   ${f.length?`<div class="card"><div class="h">Findings</div>${f.map(s=>`<button class="pt bad" onclick="go(${SC.indexOf(s)})">${esc(s.cards[0].Clause)} · ${esc(st(s).cat)} · ${esc(st(s).det)}</button>`).join('')}</div>`:''}`;
+  bar(`<div class="sess" style="margin-bottom:6px"><span class="muted">Report date</span><input id="rd" type="date" value="${today()}"></div><div class="err" id="e"></div><div class="row"><button onclick="sectionsView()">Sections</button><button class="pri grow" onclick="submit()">Submit and build report</button></div>`);
+}
+async function submit(){
+  if(BUSY)return;
+  const open=SC.filter(s=>!done(s)).length;
+  if(open||!scopeDone()){$('#e').textContent=(open?open+' page(s)':'Site scope')+' still open. Finish first.';return}
+  if(!navigator.onLine){$('#e').textContent='You are offline. Everything is saved on the phone; submit when online.';return}
+  A.rd=($('#rd')&&$('#rd').value)||today();BUSY=true;$('#e').textContent='Uploading photos and building the report… keep this screen open (up to a minute).';
+  try{await sync();if((await qAll()).some(p=>p.a===A.id))throw 'Some photos did not upload: '+(LASTERR||'try again');
+    const r=JSON.parse(await call('submitAudit',PIN,JSON.stringify(A)));
+    const id=A.id;LS.set('drafts',(LS.get('drafts')||[]).filter(i=>i!==id));localStorage.removeItem('audit_'+id);A=null;net();
+    m.innerHTML=`<div class="card"><div class="h">Report ready</div><p class="muted">${r.again?'This audit was already submitted; here is its report.':'Saved to the Sheet and Drive.'+(r.findings!=null?` ${r.findings} finding(s) added to the CAPA log with due dates.`:'')+(r.closed?` ${r.closed} earlier finding(s) closed.`:'')}${r.note?' '+esc(r.note)+'.':''}</p><button class="pri" style="width:100%" onclick="dl('${esc(id)}',this)">Download PDF</button></div>`;
+    bar(`<button style="width:100%" onclick="boot()">Done</button>`);
+  }catch(e){$('#e').textContent=String(e)}
+  BUSY=false;
+}
+function bar(h){$('#bar').style.display=h?'block':'none';if(h)$('#barin').innerHTML=h}
+boot();
+</script>
+</body>
+</html>
